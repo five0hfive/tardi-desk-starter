@@ -1,0 +1,8 @@
+{
+  "title": "Tardi Desk",
+  "side": "right",
+  "margin": 22,
+  "size": 88,
+  "actions": [],
+  "routines": ["clutter", "scan", "ssd"]
+}
