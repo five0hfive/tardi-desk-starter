@@ -64,3 +64,29 @@ same menu.
 
 Pins and timed notes live in `desk.json` in Tardi’s local state directory.
 Disabling either feature hides it without clearing its stored data.
+
+## Now Playing and desktop tray
+
+Both are optional. Open **Settings**, expand a group, and select **Save**.
+
+- **Music:** **Now Playing** lists the current track from a local MPRIS
+  player. Use **Play** / **Pause** or **Next** if the player exposes those
+  controls. **Show track changes** briefly opens the bubble for about five
+  seconds. There is no media-service login, subscription or internet
+  requirement added by Tardi. A local player must provide MPRIS.
+- **Desktop tray:** **Tray hide/show** adds a tray icon when a desktop
+  StatusNotifier host is available. Click **Hide Tardi** or activate the tray
+  icon to hide the widget; activate the icon again to bring it back. Focus
+  timers and timed notes keep running. If the host disappears, Tardi comes
+  back automatically. You can also run `python3 tardi.py --show` in the
+  same desktop session. Tardi stays visible on launch and cannot be hidden
+  through this feature when it cannot verify a working tray host.
+
+### Render Buddy
+
+Enable **Render Buddy** in Settings to show a status panel for routines
+launched from Tardi. When the routine doesn't report
+measurable progress, the **Render Buddy** section shows a spinner rather
+than a percentage. It shows the outcome when the run ends and offers
+**Open result** if it produced a new, verified local report. This does not
+watch other apps or system processes.

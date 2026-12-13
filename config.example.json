@@ -18,5 +18,9 @@
   "quick_notes": false,
   "notes_folder": "",
   "desk_tray": false,
-  "timed_notes": false
+  "timed_notes": false,
+  "now_playing": false,
+  "show_track_changes": false,
+  "tray_hide": false,
+  "render_buddy": false
 }
