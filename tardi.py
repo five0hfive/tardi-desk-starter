@@ -328,6 +328,71 @@ def run(cfg, base, test=False, config_path=None):
     features.shell = ShellFeatures(features, Gio, GLib, panel, music_window, show_pet, test)
     features.render = RenderBuddy(Gtk, panel, cfg)
 
+    # A transparent surface behind Bottom-layer panels catches clicks on bare
+    # wallpaper while a menu is open. It never covers an application window.
+    dismiss_surfaces = {}
+
+    def close_popups():
+        menu.hide()
+        features.shell.close_music()
+
+    def desktop_click(_window, _event):
+        close_popups()
+        return True
+
+    def sync_dismiss_surfaces(*_):
+        open_popup = menu.get_visible() or (
+            music_window.get_visible() and features.shell.music_pinned)
+        if not open_popup:
+            for win in dismiss_surfaces.values():
+                win.hide()
+            return GLib.SOURCE_REMOVE
+        monitors = [display.get_monitor(i) for i in range(display.get_n_monitors())]
+        for output in list(dismiss_surfaces):
+            if output not in monitors:
+                dismiss_surfaces.pop(output).destroy()
+        for output in monitors:
+            win = dismiss_surfaces.get(output)
+            if win is None:
+                win = surface("dismiss", 0, Layer.KeyboardMode.NONE)
+                Layer.set_layer(win, Layer.Layer.BACKGROUND)
+                Layer.set_monitor(win, output)
+                for edge in (Layer.Edge.TOP, Layer.Edge.RIGHT, Layer.Edge.BOTTOM, Layer.Edge.LEFT):
+                    Layer.set_anchor(win, edge, True)
+                    Layer.set_margin(win, edge, 0)
+                win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+                win.connect("button-press-event", desktop_click)
+                dismiss_surfaces[output] = win
+            win.show()
+        return GLib.SOURCE_REMOVE
+
+    def popup_visibility(*_):
+        GLib.idle_add(sync_dismiss_surfaces)
+
+    def popup_unfocused(window, _event):
+        def check():
+            if window.get_visible() and not window.is_active() and not window.has_toplevel_focus():
+                # Routine dialogs belong to the menu, not to the desktop.
+                for dialog in Gtk.Window.list_toplevels():
+                    if dialog.get_visible() and dialog.get_transient_for() == menu:
+                        return GLib.SOURCE_REMOVE
+                close_popups()
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(125, check)
+        return False
+
+    for window in (menu, music_window):
+        window.connect("show", popup_visibility)
+        window.connect("hide", popup_visibility)
+        window.connect("focus-out-event", popup_unfocused)
+    music_window.connect("show", lambda *_: Layer.set_keyboard_mode(
+        music_window, Layer.KeyboardMode.ON_DEMAND if features.shell.music_pinned
+        else Layer.KeyboardMode.NONE))
+    music_window.connect("key-press-event", lambda _, event: (
+        (features.shell.close_music(), True)[1] if event.keyval == Gdk.KEY_Escape else False))
+    display.connect("monitor-added", popup_visibility)
+    display.connect("monitor-removed", popup_visibility)
+
     idle, gazes = load_sprite(cfg, base, size, GdkPixbuf)
     layout = cfg.get("sprite_layout", "static" if "sprite" in cfg else "tardi-atlas")
     atlas_source = base / Path(cfg["sprite"]).expanduser() if "sprite" in cfg else HERE / "tardi.png"
@@ -487,6 +552,25 @@ def run(cfg, base, test=False, config_path=None):
         assert last_frame[0] == "quiet"
         button.clicked()
         assert not menu.get_visible()
+
+        # Inside controls keep the menu open; the desktop catcher closes it.
+        button.clicked()
+        sync_dismiss_surfaces()
+        assert dismiss_surfaces and all(win.get_visible() and
+            Layer.get_layer(win) == Layer.Layer.BACKGROUND for win in dismiss_surfaces.values())
+        features.settings.set_expanded(True)
+        assert menu.get_visible()
+        outside = next(iter(dismiss_surfaces.values()))
+        outside.emit("button-press-event", Gdk.Event.new(Gdk.EventType.BUTTON_PRESS))
+        sync_dismiss_surfaces()
+        assert not menu.get_visible() and not any(w.get_visible() for w in dismiss_surfaces.values())
+        button.clicked()
+        features.shell.music.clicked()
+        sync_dismiss_surfaces()
+        assert music_window.get_visible() and outside.get_visible()
+        outside.emit("button-press-event", Gdk.Event.new(Gdk.EventType.BUTTON_PRESS))
+        sync_dismiss_surfaces()
+        assert not music_window.get_visible() and not outside.get_visible()
         GLib.timeout_add(200, lambda: (Gtk.main_quit(), False)[1])
     try:
         Gtk.main()
