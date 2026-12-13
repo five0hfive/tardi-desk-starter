@@ -84,9 +84,12 @@ class Timer:
     def pause(self):
         if self.phase != "running":
             return False
-        if self.tick():
+        # Sample once: the deadline can pass between two clock reads.
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
+            self.phase = "done"
             return True
-        self.paused_left = max(0, self.deadline - self.clock())
+        self.paused_left = remaining
         self.phase = "paused"
         return False
 

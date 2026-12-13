@@ -12,14 +12,29 @@ import sys
 import tempfile
 import time
 
-from routines import LABELS, STATE
+from routines import LABELS, STATE, xdg_directory
 from desk import Desk
 from desktop import ShellFeatures, show_running
-from render_buddy import RenderBuddy, report_stamp, verified_report
+from render_buddy import RenderBuddy, read_report_receipt, report_stamp, verified_report
 from extras import Features, validate, atlas_extras, breathe, jump, compose
 
 HERE = Path(__file__).resolve().parent
-USER_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tardi-desk-starter/config.json"
+USER_CONFIG = xdg_directory("XDG_CONFIG_HOME", ".config") / "tardi-desk-starter/config.json"
+
+
+def valid_text(value):
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
+
+
+def menu_height(work_height, bottom):
+    """Leave a small gap above the menu even when several sections are open."""
+    return max(1, work_height - bottom - 8)
 
 
 def read_config(path):
@@ -30,15 +45,15 @@ def read_config(path):
     if not isinstance(actions, list):
         raise ValueError("actions must be a list.")
     for action in actions:
-        if not isinstance(action, dict) or not isinstance(action.get("label"), str) or not action["label"].strip():
+        if not isinstance(action, dict) or not valid_text(action.get("label")) or not action["label"].strip():
             raise ValueError("Each action needs a non-empty label.")
         kinds = [k for k in ("open", "argv") if k in action]
         if len(kinds) != 1:
             raise ValueError("Each action must have exactly one of open or argv.")
-        if "open" in action and (not isinstance(action["open"], str) or not action["open"].strip()):
+        if "open" in action and (not valid_text(action["open"]) or not action["open"].strip()):
             raise ValueError("open must be a non-empty URL or path.")
         if "argv" in action and (not isinstance(action["argv"], list) or not action["argv"]
-                                 or not all(isinstance(s, str) and s for s in action["argv"])):
+                                 or not all(valid_text(s) for s in action["argv"]) or not action["argv"][0].strip()):
             raise ValueError("argv must be a non-empty list of strings.")
     routines = data.get("routines", list(LABELS))
     if (not isinstance(routines, list) or not all(isinstance(i, str) and i in LABELS for i in routines)
@@ -58,7 +73,7 @@ def read_config(path):
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f"{key} must be an integer from {low} to {high}.")
     for key in ("title", "sprite"):
-        if key in data and (not isinstance(data[key], str) or not data[key].strip()):
+        if key in data and (not valid_text(data[key]) or not data[key].strip()):
             raise ValueError(f"{key} must be non-empty text.")
     validate(data)
     return data
@@ -98,8 +113,9 @@ def cursor_position():
                 if sum(map(len, chunks)) > 4096:
                     return None
         point = json.loads(b"".join(chunks))
-        return float(point["x"]), float(point["y"])
-    except (OSError, ValueError, TypeError, KeyError):
+        coords = float(point["x"]), float(point["y"])
+        return coords if all(math.isfinite(value) for value in coords) else None
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return None
 
 
@@ -184,8 +200,20 @@ def run(cfg, base, test=False, config_path=None):
     menu.connect("key-press-event", lambda _, event: (menu.hide(), True)[1] if event.keyval == Gdk.KEY_Escape else False)
     panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     panel.get_style_context().add_class("tardi-panel")
-    menu.add(panel)
-    panel.pack_start(Gtk.Label(label=title, xalign=0), False, False, 0)
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_propagate_natural_height(True)
+    def constrain_menu(bottom):
+        if monitor is not None:
+            geometry = monitor.get_geometry()
+            scroll.set_max_content_height(menu_height(geometry.height, bottom))
+            scroll.set_max_content_width(max(1, geometry.width - margin - 8))
+            scroll.set_propagate_natural_width(True)
+    constrain_menu(margin + size + 8)
+    menu.add(scroll)
+    scroll.add(panel)
+    heading = Gtk.Label(label=title, xalign=0, wrap=True, max_width_chars=32)
+    panel.pack_start(heading, False, False, 0)
     status = Gtk.Label(xalign=0)
     status.set_line_wrap(True)
     rows = []
@@ -198,7 +226,8 @@ def run(cfg, base, test=False, config_path=None):
         else:
             menu.hide()
     for action in cfg.get("actions", []):
-        row = Gtk.Button(label=action["label"])
+        row = Gtk.Button()
+        row.add(Gtk.Label(label=action["label"], wrap=True, max_width_chars=32))
         row.connect("clicked", launch, action)
         panel.pack_start(row, False, False, 0)
         rows.append(row)
@@ -217,7 +246,6 @@ def run(cfg, base, test=False, config_path=None):
                 status.set_text(f"{LABELS[name]} is already running.")
                 return
             report = STATE / f"{name}.txt"
-            before = report_stamp(report)
             completed = None
             tracked = features.setting("render_buddy")
             dialog = Gtk.MessageDialog(transient_for=menu, modal=not tracked,
@@ -228,7 +256,7 @@ def run(cfg, base, test=False, config_path=None):
             if tracked:
                 features.render.started(name, LABELS[name])
             try:
-                child = subprocess.Popen([sys.executable, str(HERE / "routines.py"), name],
+                child = subprocess.Popen([sys.executable, str(HERE / "routines.py"), name, "--receipt"],
                                          stdin=subprocess.DEVNULL, stdout=log,
                                          stderr=subprocess.STDOUT, start_new_session=True)
                 running_names.add(name)
@@ -247,17 +275,17 @@ def run(cfg, base, test=False, config_path=None):
                     return True
                 running_names.discard(name)
                 log.seek(0)
-                output = log.read(8192).decode(errors="replace").strip()
+                output = log.read(16384).decode(errors="replace").strip()
                 log.close()
+                output, receipt = read_report_receipt(output)
                 dialog.format_secondary_text(output or "Finished.")
                 dialog.add_button("Close", Gtk.ResponseType.CLOSE)
-                current = report_stamp(report)
-                fresh_report = report if current is not None and current != before else None
-                completed = current if fresh_report is not None else None
+                fresh_report = report if receipt is not None and report_stamp(report) == receipt else None
+                completed = receipt if fresh_report is not None else None
                 if tracked:
                     finished = child.returncode == 0 and not output.startswith("Scan did not complete successfully")
                     features.render.finished(name, fresh_report, finished,
-                                             detail=(output.splitlines() or [""])[0])
+                                             detail=(output.splitlines() or [""])[0], expected_stamp=completed)
                 if fresh_report is not None and not report.is_symlink():
                     dialog.add_button("Open report", Gtk.ResponseType.APPLY)
                 return False
@@ -311,7 +339,9 @@ def run(cfg, base, test=False, config_path=None):
             badge.show_all()
         else:
             badge.hide()
-        Layer.set_margin(menu, Layer.Edge.BOTTOM, margin + size + 8 + (28 if show else 0))
+        bottom = margin + size + 8 + (28 if show else 0)
+        Layer.set_margin(menu, Layer.Edge.BOTTOM, bottom)
+        constrain_menu(bottom)
 
     target = USER_CONFIG if config_path in (None, HERE / "config.example.json") else config_path
     features = Features(Gtk, cfg, base, target, panel, badge, badge_text, status, show_badge, test)
@@ -589,7 +619,6 @@ if __name__ == "__main__":
     parser.add_argument("--show", action="store_true", help="Show the running pet again.")
     parser.add_argument("--smoke", action="store_true", help="Test the popup without running any shortcuts.")
     args = parser.parse_args()
-    path = (args.config or (USER_CONFIG if USER_CONFIG.is_file() else HERE / "config.example.json")).expanduser().resolve()
     if args.show:
         try:
             from gi.repository import Gio, GLib
@@ -600,6 +629,7 @@ if __name__ == "__main__":
             parser.exit(1, f"Tardi Desk: no running pet could be shown ({exc}).\n")
         sys.exit(0)
     try:
+        path = (args.config or (USER_CONFIG if USER_CONFIG.is_file() else HERE / "config.example.json")).expanduser().resolve()
         cfg = read_config(path)
         for action in cfg.get("actions", []):
             action_args(action, path.parent)

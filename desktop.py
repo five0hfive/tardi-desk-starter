@@ -31,14 +31,20 @@ def call(connection, Gio, destination, path, interface, method, params=None, tim
 
 
 def inspect_players(connection, Gio, GLib, current=None):
-    names, = call(connection, Gio, DBUS, "/org/freedesktop/DBus", DBUS, "ListNames").unpack()
+    reply = call(connection, Gio, DBUS, "/org/freedesktop/DBus", DBUS, "ListNames").unpack()
+    names = reply[0] if isinstance(reply, tuple) and len(reply) == 1 else None
+    if not isinstance(names, (list, tuple)):
+        return None
     found = []
-    for name in sorted(n for n in names if n.startswith(MPRIS)):
+    for name in sorted(n for n in names if isinstance(n, str) and n.startswith(MPRIS)):
         try:
-            values, = call(connection, Gio, name, PLAYER_PATH, PROPERTIES, "GetAll",
-                           GLib.Variant("(s)", (PLAYER_IFACE,))).unpack()
+            reply = call(connection, Gio, name, PLAYER_PATH, PROPERTIES, "GetAll",
+                         GLib.Variant("(s)", (PLAYER_IFACE,))).unpack()
         except GLib.Error:
             continue
+        if not isinstance(reply, tuple) or len(reply) != 1 or not isinstance(reply[0], dict):
+            continue
+        values = reply[0]
         metadata = values.get("Metadata")
         if not isinstance(metadata, dict):
             metadata = {}
@@ -257,9 +263,9 @@ class ShellFeatures:
             return
         try:
             state, = connection.call_finish(result).unpack()
-        except self.GLib.Error:
+        except (self.GLib.Error, ValueError, TypeError):
             state = False
-        self.set_ready(bool(state))
+        self.set_ready(state is True)
 
     def set_ready(self, state):
         self.tray_ready = state
@@ -314,6 +320,14 @@ class ShellFeatures:
     def control(self, _, method):
         track = self.current
         if track and self.connection and track["name"].startswith(MPRIS):
+            if method == "PlayPause":
+                if not track["toggle"]:
+                    return
+                # Match the displayed action even when another app changed
+                # playback before the next MPRIS poll.
+                method = "Pause" if track["status"] == "Playing" else "Play"
+            elif not track["next"]:
+                return
             self.pool.submit(call, self.connection, self.Gio, track["name"], PLAYER_PATH, PLAYER_IFACE, method)
 
     def apply_track(self, track, now):

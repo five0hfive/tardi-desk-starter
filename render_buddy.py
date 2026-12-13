@@ -1,10 +1,13 @@
 """Render Buddy: routine status and opt-in report opening."""
 from dataclasses import dataclass
 import math
+import json
 import os
 from pathlib import Path
 import stat
 import subprocess
+
+from routines import file_stamp
 
 
 @dataclass
@@ -52,10 +55,25 @@ def report_stamp(path):
         try:
             info = path.lstat()
             if stat.S_ISREG(info.st_mode):
-                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+                return file_stamp(info)
         except OSError:
             pass
     return None
+
+
+def read_report_receipt(output):
+    """Separate the subprocess's receipt from its human-readable output."""
+    prefix = "TARDI_REPORT: "
+    body, sep, tail = output.rstrip().rpartition("\n")
+    if not sep or not tail.startswith(prefix):
+        return output, None
+    try:
+        stamp = json.loads(tail[len(prefix):])
+    except ValueError:
+        return body, None
+    if not isinstance(stamp, list) or len(stamp) != 5 or any(type(v) is not int for v in stamp):
+        return body, None
+    return body, tuple(stamp)
 
 
 class BuddyState:
@@ -94,12 +112,12 @@ class BuddyState:
         work.progress = completed / total
         return True
 
-    def finished(self, name, report, ok, detail=""):
+    def finished(self, name, report, ok, detail="", expected_stamp=None):
         work = self.running.pop(name, None)
         if work is not None:
             work.state = "finished" if ok else "failed"
             work.report = verified_report(self.report_dir, report)
-            work.report_stamp = report_stamp(work.report)
+            work.report_stamp = expected_stamp if expected_stamp is not None else report_stamp(work.report)
             work.detail = " ".join(str(detail or "").split())[:240]
             self.last = work
 
@@ -171,8 +189,8 @@ class RenderBuddy:
         if self.state.progress(name, completed, total):
             self.sync()
 
-    def finished(self, name, report, ok, detail=""):
-        self.state.finished(name, report, ok, detail)
+    def finished(self, name, report, ok, detail="", expected_stamp=None):
+        self.state.finished(name, report, ok, detail, expected_stamp)
         self.sync()
 
     def cancelled(self, name):

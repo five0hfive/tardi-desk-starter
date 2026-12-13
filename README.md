@@ -8,7 +8,7 @@ Requires Python 3, GTK 3, PyGObject, gtk-layer-shell and a Wayland compositor wi
 
 1. Extract the release ZIP, or clone this repository.
 2. Open a terminal in the folder containing `tardi.py`.
-3. Run `/usr/bin/python3 tardi.py`. Click the pet to open or close the menu. Escape also closes the menu when it has focus.
+3. Run `/usr/bin/python3 tardi.py`. Click the pet to open or close the menu. Click the bare desktop outside it or press Escape while it has focus to dismiss it. Scroll the menu if it is taller than the available space.
 
 ## Make it yours
 

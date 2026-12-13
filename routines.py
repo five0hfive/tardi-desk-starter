@@ -14,11 +14,20 @@ LABELS = {
     "scan": "Deep Malware Scan",
     "ssd": "What Ate My SSD?",
 }
-STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tardi-desk-starter"
+def xdg_directory(name, default):
+    root = Path(os.environ.get(name, ""))
+    return root if root.is_absolute() else Path.home() / default
+
+
+STATE = xdg_directory("XDG_STATE_HOME", ".local/state") / "tardi-desk-starter"
 
 
 class IncompleteRoutine(RuntimeError):
     """The report is useful, but the operation did not complete successfully."""
+
+
+def file_stamp(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def save(path, data):
@@ -27,19 +36,27 @@ def save(path, data):
         temporary = Path(file.name)
         try:
             file.write(data)
-            file.close()
+            file.flush()
             os.replace(temporary, path)
+            # Sample this exact open file, not a path another run can replace.
+            return file_stamp(os.fstat(file.fileno()))
         finally:
             temporary.unlink(missing_ok=True)
 
 
 def downloads():
+    home = Path.home()
     if shutil.which("xdg-user-dir"):
-        result = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=5)
-        path = Path(result.stdout.strip()).expanduser()
-        if result.returncode == 0 and path.is_absolute() and path != Path.home():
-            return path
-    return Path.home() / "Downloads"
+        try:
+            result = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True,
+                                    errors="surrogateescape", timeout=5)
+            path = Path(result.stdout.strip())
+            if (result.returncode == 0 and path.is_absolute() and path.is_dir()
+                    and path.resolve() != home.resolve()):
+                return path
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+            pass
+    return home / "Downloads"
 
 
 def clutter(root):
@@ -128,23 +145,27 @@ def scan(root, report):
         truncated = output.tell() > 1024 * 1024
     outcome = {0: "No detections reported", 1: "Detections reported; no files were removed"}.get(
         result.returncode, "Scan did not complete successfully")
-    save(report, f"{outcome}.\nScope: {str(root)!r}, same filesystem only, current-user access and ClamAV limits apply.\n"
+    stamp = save(report, f"{outcome}.\nScope: {str(root)!r}, same filesystem only, current-user access and ClamAV limits apply.\n"
          f"Signatures are managed by your system. No files quarantined or deleted.\n\n{log}"
          + ("\n[Output truncated at 1 MiB.]" if truncated else ""))
     # ClamAV returns 1 for detections in a completed scan and 2 for an engine
     # error. Keep detections a successful command, but never signal an error as success.
-    return outcome, result.returncode in (0, 1)
+    return outcome, result.returncode in (0, 1), stamp
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("routine", choices=LABELS)
     parser.add_argument("--root", type=Path, help="Override the default folder to scan or inspect.")
+    parser.add_argument("--receipt", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     report = STATE / f"{args.routine}.txt"
 
     def write_report(body):
-        save(report, f"{LABELS[args.routine]} | {datetime.now().astimezone().isoformat()}\n\n{body}\n")
+        return save(report, f"{LABELS[args.routine]} | {datetime.now().astimezone().isoformat()}\n\n{body}\n")
+
+    def report_line(stamp):
+        return f"Report: {report}\n" + (f"TARDI_REPORT: {json.dumps(stamp)}\n" if args.receipt else "")
 
     try:
         candidate = args.root or (downloads() if args.routine == "clutter" else Path.home())
@@ -152,23 +173,23 @@ def main():
         if not root.is_dir():
             raise IncompleteRoutine("The selected root is not a folder.")
         if args.routine == "scan":
-            message, completed = scan(root, report)
+            message, completed, stamp = scan(root, report)
             print(message)
-            print(f"Report: {report}")
+            print(report_line(stamp), end="")
             return 0 if completed else 1
         body = clutter(root) if args.routine == "clutter" else disk(root, STATE / "ssd-baseline.json")
-        write_report(body)
-        print(f"Report: {report}")
+        stamp = write_report(body)
+        print(report_line(stamp), end="")
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         # Keep a fresh, actionable report rather than leaving a prior run's
         # report looking current. A failed report write should still exit nonzero.
         message = str(exc).encode("utf-8", "backslashreplace").decode("utf-8")
         try:
-            write_report(message)
+            stamp = write_report(message)
         except OSError:
             parser.exit(1, f"{message}\nCould not save a new report.\n")
-        parser.exit(1, f"{message.splitlines()[0] if message else 'Routine did not complete.'}\nReport: {report}\n")
+        parser.exit(1, f"{message.splitlines()[0] if message else 'Routine did not complete.'}\n" + report_line(stamp))
 
 
 if __name__ == "__main__":
