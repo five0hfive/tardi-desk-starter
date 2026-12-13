@@ -1,6 +1,6 @@
 # Tardi Desk Starter
 
-A small, editable desktop pet that opens a shortcut menu. It sits at the bottom of the desktop layer, behind normal windows. The starter has the animated Tardi mascot and **no personal shortcuts** and three optional local routines. It does not collect data, use the network on its own, or start automatically.
+An animated desktop pet with a configurable shortcut menu and three optional local routines. Tardi sits behind normal windows, in either bottom corner.
 
 ## Run it
 
@@ -28,7 +28,7 @@ Add any of these to the `actions` list, separated by commas:
 
 For `argv` arguments, use literal values or absolute paths: no shell or tilde expansion is applied. Only add commands you trust. To validate a config without launching the desktop UI, add `--check-config`.
 
-Once you like it, you can optionally add an `exec-once` command for it to your Hyprland config using the absolute paths to the script and config. Nothing installs system-wide; to remove it, stop the process, remove any startup line you added, and delete your copy.
+To launch Tardi at login on Hyprland, add an `exec-once` entry using the absolute paths to the script and config. To uninstall, stop Tardi, remove that entry if you added it, and delete the extracted folder.
 
 ## Default routines
 
@@ -36,6 +36,4 @@ Once you like it, you can optionally add an `exec-once` command for it to your H
 - **Deep Malware Scan** runs the system's ClamAV against readable files in your home folder on the same filesystem. Install ClamAV and keep its definitions current separately. Nothing is downloaded by the tool, quarantined or removed. This is not a whole-machine or memory scan, and engine limits may skip files.
 - **What Ate My SSD?** compares the top-level folders under your home directory on the same filesystem, using GNU `du`. The first run saves a baseline. Later runs report changes. It never changes or deletes what it measures.
 
-Reports stay in your local state folder, usually `~/.local/state/tardi-desk-starter/`. To hide any built-in routine, remove its name from the config's `routines` list, or use `[]` to hide the whole section. No distro-specific package-update commands are included.
-
-This starter is intentionally simpler than the original. It does not include personal notes, shortcuts, or desktop-specific maintenance hooks.
+Reports stay in your local state folder, usually `~/.local/state/tardi-desk-starter/`. To hide any built-in routine, remove its name from the config's `routines` list, or use `[]` to hide the whole section.
