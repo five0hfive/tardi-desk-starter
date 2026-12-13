@@ -14,6 +14,8 @@ import time
 
 from routines import LABELS, STATE
 from desk import Desk
+from desktop import ShellFeatures, show_running
+from render_buddy import RenderBuddy, report_stamp, verified_report
 from extras import Features, validate, atlas_extras, breathe, jump, compose
 
 HERE = Path(__file__).resolve().parent
@@ -134,7 +136,7 @@ def run(cfg, base, test=False, config_path=None):
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
     gi.require_version("GtkLayerShell", "0.1")
-    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell as Layer
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell as Layer
     if not Gtk.init_check()[0] or not Layer.is_supported():
         raise RuntimeError("Run from a Wayland session with layer-shell support.")
     size, margin = cfg.get("size", 88), cfg.get("margin", 22)
@@ -208,32 +210,55 @@ def run(cfg, base, test=False, config_path=None):
         routines.add(routine_box)
         panel.pack_start(routines, False, False, 0)
 
+        running_names = set()
+
         def run_routine(_, name):
-            dialog = Gtk.MessageDialog(transient_for=menu, modal=True,
+            if name in running_names:
+                status.set_text(f"{LABELS[name]} is already running.")
+                return
+            report = STATE / f"{name}.txt"
+            before = report_stamp(report)
+            completed = None
+            tracked = features.setting("render_buddy")
+            dialog = Gtk.MessageDialog(transient_for=menu, modal=not tracked,
                                        buttons=Gtk.ButtonsType.CANCEL, text=LABELS[name])
             dialog.format_secondary_text("Running… No files will be deleted.")
             dialog.show_all()
             log = tempfile.TemporaryFile()
+            if tracked:
+                features.render.started(name, LABELS[name])
             try:
                 child = subprocess.Popen([sys.executable, str(HERE / "routines.py"), name],
                                          stdin=subprocess.DEVNULL, stdout=log,
                                          stderr=subprocess.STDOUT, start_new_session=True)
+                running_names.add(name)
             except OSError as exc:
                 log.close()
+                if tracked:
+                    features.render.finished(name, None, False, detail=str(exc))
                 dialog.format_secondary_text(str(exc))
                 dialog.add_button("Close", Gtk.ResponseType.CLOSE)
                 dialog.connect("response", lambda *args: dialog.destroy())
                 return
 
             def refresh():
+                nonlocal completed
                 if child.poll() is None:
                     return True
+                running_names.discard(name)
                 log.seek(0)
                 output = log.read(8192).decode(errors="replace").strip()
                 log.close()
                 dialog.format_secondary_text(output or "Finished.")
                 dialog.add_button("Close", Gtk.ResponseType.CLOSE)
-                if child.returncode == 0:
+                current = report_stamp(report)
+                fresh_report = report if current is not None and current != before else None
+                completed = current if fresh_report is not None else None
+                if tracked:
+                    finished = child.returncode == 0 and not output.startswith("Scan did not complete successfully")
+                    features.render.finished(name, fresh_report, finished,
+                                             detail=(output.splitlines() or [""])[0])
+                if fresh_report is not None and not report.is_symlink():
                     dialog.add_button("Open report", Gtk.ResponseType.APPLY)
                 return False
 
@@ -246,13 +271,26 @@ def run(cfg, base, test=False, config_path=None):
                     except ProcessLookupError:
                         pass
                     log.close()
+                    if tracked:
+                        features.render.cancelled(name)
+                    def reap():
+                        if child.poll() is None:
+                            return True
+                        running_names.discard(name)
+                        return False
+                    GLib.timeout_add(200, reap)
                 elif not log.closed:
                     GLib.source_remove(watch)
-                    log.close()
+                    refresh()
                 if response == Gtk.ResponseType.APPLY:
-                    report = STATE / f"{name}.txt"
-                    if report.is_file():
-                        subprocess.Popen(["xdg-open", str(report)], start_new_session=True)
+                    result = verified_report(STATE, report)
+                    if completed is not None and report_stamp(result) == completed:
+                        try:
+                            subprocess.Popen(["xdg-open", str(result)], start_new_session=True)
+                        except OSError:
+                            status.set_text("Couldn’t open this report.")
+                    else:
+                        status.set_text("That run’s report has been replaced or removed.")
                 dialog.destroy()
             dialog.connect("response", done)
 
@@ -266,9 +304,10 @@ def run(cfg, base, test=False, config_path=None):
     badge.add(badge_text)
 
     envelope = surface("note", margin + size + 3, Layer.KeyboardMode.NONE)
+    music_window = surface("music", margin + size + 8, Layer.KeyboardMode.NONE)
 
     def show_badge(show):
-        if show:
+        if show and not (hasattr(features, "shell") and features.shell.hidden):
             badge.show_all()
         else:
             badge.hide()
@@ -276,7 +315,18 @@ def run(cfg, base, test=False, config_path=None):
 
     target = USER_CONFIG if config_path in (None, HERE / "config.example.json") else config_path
     features = Features(Gtk, cfg, base, target, panel, badge, badge_text, status, show_badge, test)
+    features.panel_window = menu
     panel.pack_start(status, False, False, 0)
+
+    def show_pet(visible):
+        if visible:
+            pet.show_all()
+        else:
+            for window in (menu, badge, envelope, pet):
+                window.hide()
+
+    features.shell = ShellFeatures(features, Gio, GLib, panel, music_window, show_pet, test)
+    features.render = RenderBuddy(Gtk, panel, cfg)
 
     idle, gazes = load_sprite(cfg, base, size, GdkPixbuf)
     layout = cfg.get("sprite_layout", "static" if "sprite" in cfg else "tardi-atlas")
@@ -288,12 +338,20 @@ def run(cfg, base, test=False, config_path=None):
     last_motion = started
     last_frame = None
     note_badge_visible = False
+    music_offset = None
 
     def animate():
-        nonlocal previous, last_motion, last_frame, note_badge_visible
+        nonlocal previous, last_motion, last_frame, note_badge_visible, music_offset
         now = time.monotonic()
         effect, step = features.tick(now)
-        note_visible = features.desk.tick()
+        features.shell.tick(now)
+        note_visible = features.desk.tick(features.shell.hidden)
+        if features.shell.hidden:
+            return GLib.SOURCE_CONTINUE
+        offset = (36 if note_visible else 0) + (28 if badge.get_visible() else 0)
+        if music_offset != offset:
+            music_offset = offset
+            Layer.set_margin(music_window, Layer.Edge.BOTTOM, margin + size + 8 + offset)
         if note_badge_visible != note_visible:
             note_badge_visible = note_visible
             Layer.set_margin(badge, Layer.Edge.BOTTOM, margin + size + 3 + (36 if note_visible else 0))
@@ -346,6 +404,7 @@ def run(cfg, base, test=False, config_path=None):
             menu.hide()
         else:
             status.set_text("")
+            features.shell.close_music()
             menu.show_all()
     button.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
     button.connect("button-press-event", features.pet_press)
@@ -385,6 +444,28 @@ def run(cfg, base, test=False, config_path=None):
         features.desk.badge.clicked()
         assert not envelope.get_visible() and features.desk.notes.get_expanded() and menu.get_visible()
         features.desk.remove(None, features.desk.state.remove, "test")
+        for key in ("now_playing", "tray_hide", "render_buddy"):
+            features.switches[key].set_active(True)
+        features.on_save(None)
+        assert not features.shell.hide.get_sensitive()
+        features.shell.set_ready(True)
+        features.shell.hide.clicked()
+        assert features.shell.hidden and not pet.get_visible()
+        features.shell.set_ready(False)
+        assert pet.get_visible() and not features.shell.hidden
+        features.shell.apply_track({"name": "org.mpris.MediaPlayer2.Test", "title": "Local song",
+                                    "artist": "Artist", "id": "test", "status": "Playing",
+                                    "toggle": True, "next": False}, time.monotonic())
+        features.shell.music.clicked()
+        assert music_window.get_visible() and features.shell.play.get_label() == "Pause"
+        assert not features.shell.skip.get_sensitive()
+        features.shell.close_music()
+        button.clicked()
+        assert menu.get_visible()
+        features.render.started("smoke", "Test routine")
+        animate()
+        assert features.render.box.get_visible() and "Test routine" in features.render.text.get_text()
+        features.render.cancelled("smoke")
         features.start.clicked()
         animate()
         assert badge.get_visible()
@@ -407,9 +488,13 @@ def run(cfg, base, test=False, config_path=None):
         button.clicked()
         assert not menu.get_visible()
         GLib.timeout_add(200, lambda: (Gtk.main_quit(), False)[1])
-    Gtk.main()
+    try:
+        Gtk.main()
+    finally:
+        features.shell.close()
     if test:
         desk_state.unlink(missing_ok=True)
+        desk_state.with_suffix(".json.lock").unlink(missing_ok=True)
         desk_state.parent.rmdir()
 
 
@@ -417,9 +502,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--check-config", action="store_true")
+    parser.add_argument("--show", action="store_true", help="Show the running pet again.")
     parser.add_argument("--smoke", action="store_true", help="Test the popup without running any shortcuts.")
     args = parser.parse_args()
     path = (args.config or (USER_CONFIG if USER_CONFIG.is_file() else HERE / "config.example.json")).expanduser().resolve()
+    if args.show:
+        try:
+            from gi.repository import Gio, GLib
+            show_running(Gio, GLib)
+        except (ImportError, RuntimeError) as exc:
+            parser.exit(1, f"Tardi Desk: {exc}\n")
+        except Exception as exc:
+            parser.exit(1, f"Tardi Desk: no running pet could be shown ({exc}).\n")
+        sys.exit(0)
     try:
         cfg = read_config(path)
         for action in cfg.get("actions", []):

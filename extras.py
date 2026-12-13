@@ -15,6 +15,8 @@ DEFAULTS = {
     "focus_timer": False, "focus_animation": True, "focus_minutes": 25,
     "quick_notes": False, "notes_folder": "",
     "desk_tray": False, "timed_notes": False,
+    "now_playing": False, "show_track_changes": False,
+    "tray_hide": False, "render_buddy": False,
 }
 
 
@@ -25,8 +27,8 @@ def validate(config):
             raise ValueError(f"{key} must have type {type(default).__name__}.")
         if key == "focus_minutes" and not 1 <= value <= 180:
             raise ValueError("focus_minutes must be between 1 and 180.")
-        if key == "notes_folder" and "\0" in value:
-            raise ValueError("notes_folder contains an invalid character.")
+        if isinstance(default, str) and "\0" in value:
+            raise ValueError(f"{key} contains an invalid character.")
 
 
 def write_preferences(path, cfg, values):
@@ -195,14 +197,17 @@ class Features:
         note_box.pack_start(add,False,False,0)
 
         self.settings, sb = self.group("Settings", panel)
-        groups = {name: self.group(name,sb) for name in ("Pet","Focus","Notes","Desk")}
+        groups = {name: self.group(name,sb) for name in ("Pet","Focus","Notes","Desk","Music","Desktop tray","Render Buddy")}
         for section,_ in groups.values():
             section.connect("notify::expanded",self.accordion,[t[0] for t in groups.values()])
         self.switches = {}
         for group,key,name in (("Pet","sleep_idle","Sleeping idle"),("Pet","petting","Petting hearts"),
                                ("Pet","quiet_mode","Quiet mode"),("Focus","focus_timer","Focus timer"),
                                ("Focus","focus_animation","Finish animation"),("Notes","quick_notes","Quick Note"),
-                               ("Notes","timed_notes","Timed notes"),("Desk","desk_tray","Desk Tray")):
+                               ("Notes","timed_notes","Timed notes"),("Desk","desk_tray","Desk Tray"),
+                               ("Music","now_playing","Now Playing"),
+                               ("Music","show_track_changes","Show track changes"),
+                               ("Desktop tray","tray_hide","Tray hide/show"),("Render Buddy","render_buddy","Render Buddy")):
             switch=G.Switch(active=self.setting(key),valign=G.Align.CENTER)
             switch.get_accessible().set_name(name)
             self.switches[key]=switch
@@ -280,6 +285,10 @@ class Features:
         self.sync()
         if hasattr(self, "desk"):
             self.desk.sync()
+        if hasattr(self, "shell"):
+            self.shell.sync()
+        if hasattr(self, "render"):
+            self.render.sync()
         self.status.set_text("Settings saved.")
 
     def on_start(self, _):

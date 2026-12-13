@@ -1,11 +1,14 @@
 """Optional persistent file pins and silent local reminders."""
 from datetime import datetime
+import fcntl
 import json
 import math
+import os
 from pathlib import Path
+import stat
 import subprocess
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 from uuid import uuid4
 
 from routines import save
@@ -15,7 +18,7 @@ def local_file(uri):
     url = urlsplit(uri)
     if url.scheme != "file" or url.netloc not in ("", "localhost") or url.query or url.fragment:
         raise ValueError("Drop a local file.")
-    path = Path(unquote(url.path))
+    path = Path(unquote_to_bytes(url.path).decode("utf-8", "strict"))
     if not path.is_absolute() or "\0" in str(path) or not path.is_file():
         raise ValueError("Drop a local file.")
     return path
@@ -23,52 +26,101 @@ def local_file(uri):
 
 def local_deadline(day, hour):
     local = datetime.strptime(f"{day.strip()} {hour.strip()}", "%Y-%m-%d %H:%M")
-    stamp = local.timestamp()
-    if datetime.fromtimestamp(stamp) != local:
+    candidates = {local.replace(fold=fold).timestamp() for fold in (0, 1)}
+    valid = {stamp for stamp in candidates if datetime.fromtimestamp(stamp) == local}
+    if not valid:
         raise ValueError("That local time doesn't exist. Choose another time.")
-    return stamp
+    if len(valid) != 1:
+        raise ValueError("That local time occurs twice when clocks change. Choose another time.")
+    return valid.pop()
+
+
+def signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 class DeskState:
     def __init__(self, path):
-        self.path = path
+        self.path = Path(path)
+        self.lock_path = self.path.with_suffix(self.path.suffix + ".lock")
+        self.data, self.stamp = self.read()
+
+    def read(self):
         try:
-            self.data = json.loads(path.read_text(encoding="utf-8"))
+            with self.path.open(encoding="utf-8") as stream:
+                data = json.load(stream)
+                stamp = signature(os.fstat(stream.fileno()))
         except FileNotFoundError:
-            self.data = {"pins": [], "notes": []}
-        def valid_note(n):
-            return (isinstance(n, dict) and isinstance(n.get("id"), str)
-                    and isinstance(n.get("text"), str)
-                    and type(n.get("due")) in (int, float) and math.isfinite(n["due"])
-                    and -62135596800 < n["due"] < 253402214400)
+            return {"pins": [], "notes": []}, None
 
-        if (not isinstance(self.data, dict)
-                or not all(isinstance(self.data.get(k), list) for k in ("pins", "notes"))
-                or not all(isinstance(pin, str) for pin in self.data["pins"])
-                or not all(valid_note(n) for n in self.data["notes"])):
-            raise ValueError("Desk data is invalid.")
-
-    def update(self, key, values):
-        result = dict(self.data, **{key: values})
-        save(self.path, json.dumps(result, indent=2, ensure_ascii=False) + "\n")
-        self.data = result
-
-    def pin(self, uris):
-        pins = self.data["pins"].copy()
-        for uri in uris:
+        def plain_text(value):
+            if not isinstance(value, str) or "\0" in value:
+                return False
             try:
-                path = str(local_file(uri))
-            except (ValueError, OSError):
-                continue
-            if path not in pins:
-                pins.append(path)
-        if pins == self.data["pins"]:
+                value.encode("utf-8", "strict")
+            except UnicodeError:
+                return False
+            return True
+
+        def valid_note(n):
+            return (isinstance(n, dict) and plain_text(n.get("id"))
+                    and plain_text(n.get("text"))
+                    and type(n.get("due")) in (int, float)
+                    and -62135596800 < n["due"] < 253402214400
+                    and math.isfinite(n["due"]))
+
+        if (not isinstance(data, dict)
+                or not all(isinstance(data.get(k), list) for k in ("pins", "notes"))
+                or not all(plain_text(pin) and Path(pin).is_absolute() for pin in data["pins"])
+                or not all(valid_note(n) for n in data["notes"])):
+            raise ValueError("Desk data is invalid.")
+        return data, stamp
+
+    def reload(self):
+        try:
+            current = signature(self.path.stat())
+        except FileNotFoundError:
+            current = None
+        if current == self.stamp:
             return False
-        self.update("pins", pins)
+        self.data, self.stamp = self.read()
         return True
 
+    def edit(self, key, change):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("Desk state lock is not a regular file.")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            latest, stamp = self.read()
+            values = change(latest[key])
+            changed = values != latest[key]
+            if changed:
+                latest[key] = values
+                save(self.path, json.dumps(latest, indent=2, ensure_ascii=False) + "\n")
+                stamp = signature(self.path.stat())
+            self.data, self.stamp = latest, stamp
+            return changed
+        finally:
+            os.close(fd)
+
+    def update(self, key, values):
+        return self.edit(key, lambda _: values)
+
+    def pin(self, uris):
+        additions = []
+        for uri in uris:
+            try:
+                additions.append(str(local_file(uri)))
+            except (ValueError, OSError):
+                continue
+        if not additions:
+            return False
+        return self.edit("pins", lambda pins: list(dict.fromkeys(pins + additions)))
+
     def unpin(self, path):
-        self.update("pins", [pin for pin in self.data["pins"] if pin != path])
+        self.edit("pins", lambda pins: [pin for pin in pins if pin != path])
 
     def add(self, text, day, hour):
         text = text.strip()
@@ -78,13 +130,13 @@ class DeskState:
         if stamp <= time.time():
             raise ValueError("Choose a time in the future.")
         note = {"id": uuid4().hex, "text": text, "due": stamp}
-        self.update("notes", self.data["notes"] + [note])
+        self.edit("notes", lambda notes: notes + [note])
 
     def due(self, now):
         return [n for n in self.data["notes"] if n["due"] <= now]
 
     def remove(self, note_id):
-        self.update("notes", [n for n in self.data["notes"] if n["id"] != note_id])
+        self.edit("notes", lambda notes: [n for n in notes if n["id"] != note_id])
 
 
 class Desk:
@@ -93,6 +145,7 @@ class Desk:
         self.menu, self.pet_button, self.envelope = menu, pet_button, envelope
         G = self.G
         self.last = None
+        self.next_reload = 0
         self.tray, tray_box = features.group("Desk Tray", panel)
         tray_box.pack_start(G.Label(label="Drop a file onto Tardi to pin it.", xalign=0), False, False, 0)
         self.pins = self.list_in(tray_box)
@@ -163,8 +216,7 @@ class Desk:
         success = False
         try:
             success = self.enabled and self.state.pin(data.get_uris() or [])
-            if success:
-                self.changed()
+            self.changed()
             self.report("File pinned." if success else "No new local files to pin.")
         except (OSError, ValueError) as error:
             self.report(str(error))
@@ -184,7 +236,7 @@ class Desk:
             fn(value)
             self.changed()
             self.report("")
-        except OSError as error:
+        except (OSError, ValueError) as error:
             self.report(str(error))
 
     def add(self, _):
@@ -202,15 +254,24 @@ class Desk:
         self.last = None
         self.tick()
 
-    def tick(self):
+    def tick(self, hidden=False):
         if not self.state:
             return False
-        due = self.state.due(time.time()) if self.features.setting("timed_notes") else []
+        wall = time.time()
+        now = time.monotonic()
+        if now >= self.next_reload and (self.features.setting("desk_tray") or self.features.setting("timed_notes")):
+            self.next_reload = now + 1
+            try:
+                if self.state.reload():
+                    self.last = None
+            except (OSError, ValueError) as error:
+                self.report(f"Desk data could not be refreshed: {error}")
+        due = self.state.due(wall) if self.features.setting("timed_notes") else []
         ids = tuple(n["id"] for n in due)
         if self.last != ids:
             self.last = ids
             self.refresh(set(ids))
-        visible = bool(ids) and not self.menu.get_visible()
+        visible = bool(ids) and not hidden and not self.menu.get_visible()
         if visible:
             count = len(ids)
             title = f"✉ {count} {'note' if count == 1 else 'notes'}"

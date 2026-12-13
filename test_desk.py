@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from desk import DeskState, local_deadline
+from desk import DeskState, local_deadline, local_file
 
 
 class DeskTests(unittest.TestCase):
@@ -51,6 +51,41 @@ class DeskTests(unittest.TestCase):
             model.add("past", "2000-01-01", "00:00")
         self.assertFalse(self.path.exists())
 
+    def test_concurrent_instances_merge_changes_instead_of_overwriting(self):
+        target = datetime.now().replace(second=0, microsecond=0) + timedelta(days=1)
+        date, hour = target.strftime("%Y-%m-%d"), target.strftime("%H:%M")
+        pin = self.root / "pin.txt"
+        pin.write_text("unchanged", encoding="utf-8")
+        first, second = DeskState(self.path), DeskState(self.path)
+        first.add("first", date, hour)
+        second.add("second", date, hour)
+        first.pin([pin.as_uri()])
+        self.assertTrue(second.reload())
+        self.assertEqual(second.data["pins"], [str(pin)])
+        self.assertEqual([n["text"] for n in second.data["notes"]], ["first", "second"])
+        self.assertFalse(second.reload())
+        second.remove(second.data["notes"][0]["id"])
+        first.unpin(str(pin))
+        self.assertEqual(first.data["pins"], [])
+        self.assertEqual([n["text"] for n in first.data["notes"]], ["second"])
+
+    def test_locks_cannot_follow_a_symlink(self):
+        self.path.parent.mkdir()
+        target = self.root / "original.txt"
+        target.write_text("untouched", encoding="utf-8")
+        lock = self.path.with_suffix(".json.lock")
+        lock.symlink_to(target)
+        with self.assertRaises(OSError):
+            DeskState(self.path).update("pins", [])
+        self.assertEqual(target.read_text(encoding="utf-8"), "untouched")
+
+    def test_invalid_unicode_uri_does_not_pin_a_different_file(self):
+        file = self.root / "bad�.txt"
+        file.write_text("different file", encoding="utf-8")
+        forged = file.as_uri().replace("%EF%BF%BD", "%FF")
+        self.assertFalse(DeskState(self.path).pin([forged]))
+        self.assertEqual(local_file(file.as_uri()), file)
+
     def test_nonexistent_lisbon_local_time_is_rejected(self):
         try:
             with patch.dict(os.environ, {"TZ": "Europe/Lisbon"}):
@@ -58,6 +93,9 @@ class DeskTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     local_deadline("2027-03-28", "01:30")
                 self.assertIsInstance(local_deadline("2027-03-28", "02:30"), float)
+                with self.assertRaisesRegex(ValueError, "occurs twice"):
+                    local_deadline("2027-10-31", "01:30")
+                self.assertIsInstance(local_deadline("2027-10-31", "02:30"), float)
         finally:
             time.tzset()
 
