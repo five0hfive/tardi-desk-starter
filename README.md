@@ -1,6 +1,6 @@
 # Tardi Desk Starter
 
-An animated desktop pet with a configurable shortcut menu and three optional local routines. Tardi sits behind normal windows, in either bottom corner.
+An animated desktop pet with a configurable shortcut menu and three built-in local routines. Tardi sits behind normal windows, in either bottom corner.
 
 ## Run it
 
@@ -14,7 +14,7 @@ Requires Python 3, GTK 3, PyGObject, gtk-layer-shell and a Wayland compositor wi
 
 Copy `config.example.json` to `config.json`, edit it, and run `/usr/bin/python3 tardi.py --config config.json`. Alternatively, put that file in `~/.config/tardi-desk-starter/` to load it automatically. Set `title`, `side` (`left` or `right`), `margin` or `size`. Add a `sprite` field pointing to a PNG or SVG to replace Tardi with a static image (set `"sprite_layout": "static"` if you had specified a layout). The original placeholder is still included as `placeholder.svg`. Relative paths are resolved next to your config.
 
-The bundled Tardi has a six-frame idle animation. On Hyprland, he also looks toward the pointer using the local compositor socket; coordinates are not stored or transmitted. Other supported Wayland compositors get the idle animation without pointer gaze. For your own animation, set `"sprite_layout": "strip"` and point `sprite` to a PNG with equal-sized frames arranged left to right. Set `sprite_frames` and optionally `sprite_fps`. For an atlas with the exact same layout as the included Tardi artwork, use `"sprite_layout": "tardi-atlas"`.
+The bundled Tardi has a six-frame idle animation. On Hyprland, his eyes follow the pointer using the local compositor socket, but he stays in his configured corner. Pointer coordinates are not stored or transmitted. Other supported Wayland compositors get the idle animation without pointer gaze. For your own animation, set `"sprite_layout": "strip"` and point `sprite` to a PNG with equal-sized frames arranged left to right. Set `sprite_frames` and optionally `sprite_fps`. For an atlas with the exact same layout as the included Tardi artwork, use `"sprite_layout": "tardi-atlas"`.
 
 Add any of these to the `actions` list, separated by commas:
 
