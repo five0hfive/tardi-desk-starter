@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from routines import LABELS, STATE
+from extras import Features, validate, atlas_extras, breathe, jump, compose
 
 HERE = Path(__file__).resolve().parent
 USER_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "tardi-desk-starter/config.json"
@@ -56,6 +57,7 @@ def read_config(path):
     for key in ("title", "sprite"):
         if key in data and (not isinstance(data[key], str) or not data[key].strip()):
             raise ValueError(f"{key} must be non-empty text.")
+    validate(data)
     return data
 
 
@@ -126,7 +128,7 @@ def load_sprite(cfg, base, size, pixbuf):
     width = atlas.get_width() // count
     return [tile(i * width, 0, width, atlas.get_height()) for i in range(count)], []
 
-def run(cfg, base, test=False):
+def run(cfg, base, test=False, config_path=None):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -146,6 +148,8 @@ def run(cfg, base, test=False):
     .tardi-panel { background: #101b2c; padding: 12px; border-radius: 12px;
                    border: 1px solid #3b5873; color: #e4f0ff; }
     .tardi-panel button { margin-top: 3px; }
+    label.focus-badge { background: #14283b; border: 1px solid #347394; border-radius: 8px;
+                        color: #bceefa; font-weight: bold; padding: 3px 6px; }
     """)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
@@ -255,11 +259,27 @@ def run(cfg, base, test=False):
             row = Gtk.Button(label=LABELS[name])
             row.connect("clicked", run_routine, name)
             routine_box.pack_start(row, False, False, 0)
+    badge = surface("focus", margin + size + 3, Layer.KeyboardMode.NONE)
+    badge_text = Gtk.Label()
+    badge_text.get_style_context().add_class("focus-badge")
+    badge.add(badge_text)
+
+    def show_badge(show):
+        if show:
+            badge.show_all()
+        else:
+            badge.hide()
+        Layer.set_margin(menu, Layer.Edge.BOTTOM, margin + size + 8 + (28 if show else 0))
+
+    target = USER_CONFIG if config_path in (None, HERE / "config.example.json") else config_path
+    features = Features(Gtk, cfg, base, target, panel, badge, badge_text, status, show_badge, test)
     panel.pack_start(status, False, False, 0)
 
     idle, gazes = load_sprite(cfg, base, size, GdkPixbuf)
     layout = cfg.get("sprite_layout", "static" if "sprite" in cfg else "tardi-atlas")
-    image = Gtk.Image.new_from_pixbuf(idle[0])
+    atlas_source = base / Path(cfg["sprite"]).expanduser() if "sprite" in cfg else HERE / "tardi.png"
+    sleeping, hops = atlas_extras(atlas_source, size, GdkPixbuf) if layout == "tardi-atlas" else ([], [])
+    image = Gtk.Image.new_from_pixbuf(compose(GdkPixbuf, idle[0], size))
     started = time.monotonic()
     previous = None
     last_motion = started
@@ -268,6 +288,15 @@ def run(cfg, base, test=False):
     def animate():
         nonlocal previous, last_motion, last_frame
         now = time.monotonic()
+        effect, step = features.tick(now)
+        if effect:
+            key = effect, step
+            if last_frame != key:
+                height = jump(step/20) * size * .14 if effect == "focus" else 0
+                pose = hops[int(height > size * .05)] if height > 1 and hops else idle[0]
+                image.set_from_pixbuf(compose(GdkPixbuf, pose, size, effect, step/20, height))
+                last_frame = key
+            return GLib.SOURCE_CONTINUE
         point = cursor_position() if gazes and monitor is not None else None
         gaze = None
         if point is not None:
@@ -283,6 +312,9 @@ def run(cfg, base, test=False):
         frame = int((now - started) * fps)
         if gaze is not None:
             key, pixels = ("gaze", gaze), gazes[gaze]
+        elif sleeping and features.setting("sleep_idle"):
+            n = breathe(now-started,len(sleeping))
+            key, pixels = ("sleep", n), sleeping[n]
         else:
             if layout == "tardi-atlas":
                 i = frame % (fps * 5 + len(idle))
@@ -291,7 +323,7 @@ def run(cfg, base, test=False):
                 frame %= len(idle)
             key, pixels = ("idle", frame), idle[frame]
         if key != last_frame:
-            image.set_from_pixbuf(pixels)
+            image.set_from_pixbuf(compose(GdkPixbuf, pixels, size))
             last_frame = key
         return GLib.SOURCE_CONTINUE
 
@@ -307,11 +339,12 @@ def run(cfg, base, test=False):
         else:
             status.set_text("")
             menu.show_all()
+    button.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+    button.connect("button-press-event", features.pet_press)
     button.connect("clicked", toggle)
     pet.add(button)
     pet.show_all()
-    if len(idle) > 1 or gazes:
-        GLib.timeout_add(max(30, 1000 // cfg.get("sprite_fps", 7)), animate)
+    GLib.timeout_add(50, animate)
     if test:
         assert Layer.get_layer(pet) == Layer.Layer.BOTTOM
         assert len(rows) == len(cfg.get("actions", []))
@@ -323,6 +356,32 @@ def run(cfg, base, test=False):
         animate()
         button.clicked()
         assert menu.get_visible()
+        features.switches["focus_timer"].set_active(True)
+        features.switches["quick_notes"].set_active(True)
+        features.switches["focus_animation"].set_active(True)
+        features.switches["quiet_mode"].set_active(False)
+        features.switches["petting"].set_active(True)
+        features.on_save(None)
+        assert features.focus.get_visible() and features.note.get_visible()
+        features.start.clicked()
+        animate()
+        assert badge.get_visible()
+        features.pause.clicked()
+        assert features.timer.phase == "paused"
+        features.pause.clicked()
+        assert features.timer.phase == "running"
+        features.timer.deadline = time.monotonic()
+        animate()
+        assert badge_text.get_text() == "Focus done" and last_frame[0] == "focus"
+        features.cancel.clicked()
+        from types import SimpleNamespace
+        assert features.pet_press(button, SimpleNamespace(button=3))
+        animate()
+        assert last_frame[0] == "heart"
+        features.switches["quiet_mode"].set_active(True)
+        features.on_save(None)
+        animate()
+        assert last_frame[0] == "quiet"
         button.clicked()
         assert not menu.get_visible()
         GLib.timeout_add(200, lambda: (Gtk.main_quit(), False)[1])
@@ -343,6 +402,6 @@ if __name__ == "__main__":
         if args.check_config:
             print(f"Config OK: {len(cfg.get('actions', []))} shortcuts.")
         else:
-            run(cfg, path.parent, args.smoke)
+            run(cfg, path.parent, args.smoke, path)
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         parser.exit(1, f"Tardi Desk: {exc}\n")

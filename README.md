@@ -37,3 +37,13 @@ To launch Tardi at login on Hyprland, add an `exec-once` entry using the absolut
 - **What Ate My SSD?** compares the top-level folders under your home directory on the same filesystem, using GNU `du`. The first run saves a baseline. Later runs report changes. It never changes or deletes what it measures.
 
 Reports stay in your local state folder, usually `~/.local/state/tardi-desk-starter/`. To hide any built-in routine, remove its name from the config's `routines` list, or use `[]` to hide the whole section.
+
+## Settings
+
+Open **Settings** from Tardi’s menu and expand one group at a time:
+
+- **Pet:** Toggle the sleeping idle animation, right-click hearts, or quiet mode. Quiet mode keeps the sprite still and turns off gaze and celebrations without stopping a running timer. The sleeping pose is available for the built-in Tardi atlas.
+- **Focus:** Enable the focus timer, set the default length, and choose whether Tardi celebrates when it ends. Start, pause, resume, and cancel from the Focus Timer menu.
+- **Notes:** Enable Quick Note and choose a folder. Notes append to `Tardi-notes.md`. Leave the folder blank to use Tardi’s local state directory, or choose a folder in an Obsidian vault.
+
+Select **Save** to apply changes. Sleeping idle, Focus Timer, and Quick Note are off by default. Settings saves to the config passed with `--config`, or to `~/.config/tardi-desk-starter/config.json` when using the example. Custom sprites and shortcuts are still configured in JSON.

@@ -4,5 +4,17 @@
   "margin": 22,
   "size": 88,
   "actions": [],
-  "routines": ["clutter", "scan", "ssd"]
+  "routines": [
+    "clutter",
+    "scan",
+    "ssd"
+  ],
+  "sleep_idle": false,
+  "petting": true,
+  "quiet_mode": false,
+  "focus_timer": false,
+  "focus_animation": true,
+  "focus_minutes": 25,
+  "quick_notes": false,
+  "notes_folder": ""
 }
