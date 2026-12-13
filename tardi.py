@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from routines import LABELS, STATE
+from desk import Desk
 from extras import Features, validate, atlas_extras, breathe, jump, compose
 
 HERE = Path(__file__).resolve().parent
@@ -148,7 +149,7 @@ def run(cfg, base, test=False, config_path=None):
     .tardi-panel { background: #101b2c; padding: 12px; border-radius: 12px;
                    border: 1px solid #3b5873; color: #e4f0ff; }
     .tardi-panel button { margin-top: 3px; }
-    label.focus-badge { background: #14283b; border: 1px solid #347394; border-radius: 8px;
+    label.focus-badge, button.note-badge { background: #14283b; border: 1px solid #347394; border-radius: 8px;
                         color: #bceefa; font-weight: bold; padding: 3px 6px; }
     """)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -264,6 +265,8 @@ def run(cfg, base, test=False, config_path=None):
     badge_text.get_style_context().add_class("focus-badge")
     badge.add(badge_text)
 
+    envelope = surface("note", margin + size + 3, Layer.KeyboardMode.NONE)
+
     def show_badge(show):
         if show:
             badge.show_all()
@@ -284,11 +287,16 @@ def run(cfg, base, test=False, config_path=None):
     previous = None
     last_motion = started
     last_frame = None
+    note_badge_visible = False
 
     def animate():
-        nonlocal previous, last_motion, last_frame
+        nonlocal previous, last_motion, last_frame, note_badge_visible
         now = time.monotonic()
         effect, step = features.tick(now)
+        note_visible = features.desk.tick()
+        if note_badge_visible != note_visible:
+            note_badge_visible = note_visible
+            Layer.set_margin(badge, Layer.Edge.BOTTOM, margin + size + 3 + (36 if note_visible else 0))
         if effect:
             key = effect, step
             if last_frame != key:
@@ -342,6 +350,10 @@ def run(cfg, base, test=False, config_path=None):
     button.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
     button.connect("button-press-event", features.pet_press)
     button.connect("clicked", toggle)
+    desk_state = Path(tempfile.mkdtemp(prefix="tardi-desk-test-")) / "desk.json" if test else STATE / "desk.json"
+    features.desk = Desk(features, Gdk, panel, menu, button, envelope, desk_state)
+    panel.reorder_child(features.settings, len(panel.get_children()) - 1)
+    panel.reorder_child(status, len(panel.get_children()) - 1)
     pet.add(button)
     pet.show_all()
     GLib.timeout_add(50, animate)
@@ -358,11 +370,21 @@ def run(cfg, base, test=False, config_path=None):
         assert menu.get_visible()
         features.switches["focus_timer"].set_active(True)
         features.switches["quick_notes"].set_active(True)
+        features.switches["desk_tray"].set_active(True)
+        features.switches["timed_notes"].set_active(True)
         features.switches["focus_animation"].set_active(True)
         features.switches["quiet_mode"].set_active(False)
         features.switches["petting"].set_active(True)
         features.on_save(None)
         assert features.focus.get_visible() and features.note.get_visible()
+        assert features.desk.tray.get_visible() and features.desk.notes.get_visible()
+        features.desk.state.update("notes", [{"id": "test", "text": "Test reminder", "due": 0}])
+        menu.hide()
+        animate()
+        assert envelope.get_visible()
+        features.desk.badge.clicked()
+        assert not envelope.get_visible() and features.desk.notes.get_expanded() and menu.get_visible()
+        features.desk.remove(None, features.desk.state.remove, "test")
         features.start.clicked()
         animate()
         assert badge.get_visible()
@@ -386,6 +408,9 @@ def run(cfg, base, test=False, config_path=None):
         assert not menu.get_visible()
         GLib.timeout_add(200, lambda: (Gtk.main_quit(), False)[1])
     Gtk.main()
+    if test:
+        desk_state.unlink(missing_ok=True)
+        desk_state.parent.rmdir()
 
 
 if __name__ == "__main__":

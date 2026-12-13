@@ -14,6 +14,7 @@ DEFAULTS = {
     "sleep_idle": False, "petting": True, "quiet_mode": False,
     "focus_timer": False, "focus_animation": True, "focus_minutes": 25,
     "quick_notes": False, "notes_folder": "",
+    "desk_tray": False, "timed_notes": False,
 }
 
 
@@ -194,13 +195,14 @@ class Features:
         note_box.pack_start(add,False,False,0)
 
         self.settings, sb = self.group("Settings", panel)
-        groups = {name: self.group(name,sb) for name in ("Pet","Focus","Notes")}
+        groups = {name: self.group(name,sb) for name in ("Pet","Focus","Notes","Desk")}
         for section,_ in groups.values():
             section.connect("notify::expanded",self.accordion,[t[0] for t in groups.values()])
         self.switches = {}
         for group,key,name in (("Pet","sleep_idle","Sleeping idle"),("Pet","petting","Petting hearts"),
                                ("Pet","quiet_mode","Quiet mode"),("Focus","focus_timer","Focus timer"),
-                               ("Focus","focus_animation","Finish animation"),("Notes","quick_notes","Quick Note")):
+                               ("Focus","focus_animation","Finish animation"),("Notes","quick_notes","Quick Note"),
+                               ("Notes","timed_notes","Timed notes"),("Desk","desk_tray","Desk Tray")):
             switch=G.Switch(active=self.setting(key),valign=G.Align.CENTER)
             switch.get_accessible().set_name(name)
             self.switches[key]=switch
@@ -276,6 +278,8 @@ class Features:
         if self.timer.phase not in ("running","paused"):
             self.minutes.set_value(values["focus_minutes"])
         self.sync()
+        if hasattr(self, "desk"):
+            self.desk.sync()
         self.status.set_text("Settings saved.")
 
     def on_start(self, _):

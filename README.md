@@ -44,6 +44,23 @@ Open **Settings** from Tardi’s menu and expand one group at a time:
 
 - **Pet:** Toggle the sleeping idle animation, right-click hearts, or quiet mode. Quiet mode keeps the sprite still and turns off gaze and celebrations without stopping a running timer. The sleeping pose is available for the built-in Tardi atlas.
 - **Focus:** Enable the focus timer, set the default length, and choose whether Tardi celebrates when it ends. Start, pause, resume, and cancel from the Focus Timer menu.
-- **Notes:** Enable Quick Note and choose a folder. Notes append to `Tardi-notes.md`. Leave the folder blank to use Tardi’s local state directory, or choose a folder in an Obsidian vault.
+- **Desk:** Enable Desk Tray to pin local files.
+- **Notes:** Enable Quick Note or timed notes, and choose a folder for Quick Note. Notes append to `Tardi-notes.md`. Leave the folder blank to use Tardi’s local state directory, or choose a folder in an Obsidian vault.
 
-Select **Save** to apply changes. Sleeping idle, Focus Timer, and Quick Note are off by default. Settings saves to the config passed with `--config`, or to `~/.config/tardi-desk-starter/config.json` when using the example. Custom sprites and shortcuts are still configured in JSON.
+Select **Save** to apply changes. Sleeping idle, Focus Timer, Quick Note, Desk Tray, and timed notes are off by default. Settings saves to the config passed with `--config`, or to `~/.config/tardi-desk-starter/config.json` when using the example. Custom sprites and shortcuts are still configured in JSON.
+
+## Desk Tray and timed notes
+
+Drag a file onto Tardi to pin it. **Desk Tray** lists the pinned files.
+**Open** opens the original with its default app. **Unpin** removes only
+the shortcut; it does not move or delete the file.
+
+In **Leave Myself a Note**, enter your note and a local date and time, then
+select **Set note**. When the time arrives, an envelope appears above Tardi.
+Select the envelope to show the note, then **Dismiss** to remove it. There
+is no sound or desktop notification. If Tardi was closed, any overdue notes
+appear when it starts again. Pending reminders can be canceled from the
+same menu.
+
+Pins and timed notes live in `desk.json` in Tardi’s local state directory.
+Disabling either feature hides it without clearing its stored data.

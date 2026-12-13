@@ -16,5 +16,7 @@
   "focus_animation": true,
   "focus_minutes": 25,
   "quick_notes": false,
-  "notes_folder": ""
+  "notes_folder": "",
+  "desk_tray": false,
+  "timed_notes": false
 }
